@@ -5,6 +5,7 @@ let
       attrs,
       filter,
       recurse,
+      recursePath,
       curr ? [ ],
     }:
     builtins.concatLists (
@@ -12,21 +13,28 @@ let
         name:
         let
           value = (builtins.tryEval (attrs.${name})).value;
+          path = curr ++ [ name ];
         in
         (
           if filter == null || filter value then
-            [ (curr ++ [ name ]) ]
+            [ path ]
           else
             [
               # drop attribute name
             ]
         )
         ++ (
-          if (builtins.isFunction recurse) && (builtins.isAttrs value) && (recurse value) then
+          if
+            (builtins.isAttrs value)
+            && (
+              ((builtins.isFunction recurse) && (recurse value))
+              || ((builtins.isFunction recursePath) && (recursePath path))
+            )
+          then
             traverseAttrs {
               attrs = value;
-              inherit filter recurse;
-              curr = curr ++ [ name ];
+              inherit filter recurse recursePath;
+              curr = path;
             }
           else
             [ ]
@@ -38,6 +46,17 @@ in
 {
   attrs,
   filter ? null,
+  # Function of the value, returning whether to recurse into it.
   recurse ? null,
+  # Function of the attribute path (list of names), returning whether to recurse into it.
+  # Used in addition to `recurse`, for attribute sets that aren't marked for recursion.
+  recursePath ? null,
 }:
-traverseAttrs { inherit attrs filter recurse; }
+traverseAttrs {
+  inherit
+    attrs
+    filter
+    recurse
+    recursePath
+    ;
+}
