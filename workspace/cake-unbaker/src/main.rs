@@ -199,6 +199,16 @@ fn index(database: &String, references: &[nix::SourceReference]) -> Result<(), S
                     "recurse".to_string(),
                     "value: (value.recurseForDerivations or false) != false".to_string(),
                 );
+                // Nixpkgs only marks the default Python package sets for
+                // recursion. Index all Python 3 versions. `python3Packages` is
+                // skipped on purpose: it's an alias of the default set.
+                // `python27Packages` is skipped because some of its packages
+                // hit infinite recursion.
+                args.insert(
+                    "recursePath".to_string(),
+                    r#"path: builtins.length path == 1 && builtins.match "python3[0-9]+Packages" (builtins.head path) != null"#
+                        .to_string(),
+                );
                 args
             };
 
