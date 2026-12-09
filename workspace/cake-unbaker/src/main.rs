@@ -145,7 +145,7 @@ const INDEXED_SYSTEMS: [&str; 2] = ["x86_64-linux", "aarch64-linux"];
 
 /// Index the given package sets into the database.
 fn index(database: &String, references: &[nix::SourceReference]) -> Result<(), String> {
-    let db = database::open(database).expect("Unexpected error while opening the database.");
+    let db = database::open(database).map_err(|err| format!("Could not open {database}: {err}"))?;
 
     eprintln!(":: Normalizing references...");
     let mut new_drvs = Vec::new();
@@ -198,6 +198,14 @@ fn index(database: &String, references: &[nix::SourceReference]) -> Result<(), S
                 args.insert(
                     "recurse".to_string(),
                     "value: (value.recurseForDerivations or false) != false".to_string(),
+                );
+                // Nixpkgs only marks the default Python package sets for recursion. Index all
+                // versions. `python3Packages` is skipped on purpose: it's an alias of the default
+                // set.
+                args.insert(
+                    "recursePath".to_string(),
+                    r#"path: builtins.length path == 1 && builtins.match "python[0-9][0-9]+Packages" (builtins.head path) != null"#
+                        .to_string(),
                 );
                 args
             };
@@ -331,6 +339,9 @@ fn main() -> anyhow::Result<()> {
             include_build_deps,
         } => {
             let database = &flake::database_path()?;
+            if database::reset_if_outdated(database)? {
+                eprintln!(":: Index format changed, re-indexing...");
+            }
 
             let nixpkgs = if let Some(nixpkgs) = nixpkgs {
                 nixpkgs.clone()

@@ -31,7 +31,8 @@ detected automatically. For other outputs, the flake's `nixpkgs` input is used.
 If that is not correct, pass it explicitly with `--nixpkgs /path/to/nixpkgs`.
 
 The first run for a given Nixpkgs indexes it, which takes a few minutes. The
-index is cached in `~/.cache`, so later runs are fast.
+index is cached in `~/.cache`, so later runs are fast. When a new version of
+the tool changes what is indexed, the cache is discarded and rebuilt.
 
 ### Limitations
 
