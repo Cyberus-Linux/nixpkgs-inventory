@@ -171,7 +171,7 @@ pub fn likeliest_attribute_path(a: &AttributePath, b: &AttributePath) -> Orderin
 impl Matcher {
     pub fn with_database(path: &String) -> Self {
         let database = cu_ingest_to_db::database::open(path)
-            .expect("Unexpected error while opening the database.");
+            .unwrap_or_else(|err| panic!("Could not open {path}: {err}"));
 
         Matcher { database }
     }
