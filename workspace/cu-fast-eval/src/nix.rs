@@ -175,6 +175,22 @@ pub fn evaluate_chunk<T: DeserializeOwned>(
     })
 }
 
+/// Returns the innermost error of a Nix error trace, i.e. everything from the
+/// last line starting with `error:` onwards. This is usually the actual cause,
+/// without the `… while evaluating` noise.
+///
+/// TODO: This is of course brittle and relies on the output format of Nix, but
+/// at the moment it seems to be the best we can do to give actionable output
+/// without noise.
+fn last_nix_error(message: &str) -> String {
+    let lines: Vec<&str> = message.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("error:"))
+        .unwrap_or(0);
+    lines[start..].join("\n")
+}
+
 /// Like [`evaluate_chunk`], but recovers from fatal evaluation errors.
 ///
 /// Some errors (e.g. infinite recursion or a missing attribute) can't be caught by
@@ -194,8 +210,18 @@ fn evaluate_chunk_recovering<T: DeserializeOwned + Send>(
     let attributes: AttributePaths =
         serde_json::from_str(&fs::read_to_string(chunk_path).unwrap()).unwrap();
 
+    // Errors from chunks with multiple attributes are not reported. We print
+    // the error output once we know which attribute caused it. Otherwise, we
+    // print error messages multiple times.
     if attributes.len() <= 1 {
-        eprintln!("Skipping attribute that failed to evaluate: {attributes:?} ({err})");
+        let attribute = attributes
+            .first()
+            .map(|path| path.join("."))
+            .unwrap_or_default();
+        eprintln!(
+            "Skipping attribute that failed to evaluate: {attribute}\n{}",
+            last_nix_error(&err)
+        );
         return evaluation::Results {
             evaluation_arguments: None,
             evaluation_input: None,
