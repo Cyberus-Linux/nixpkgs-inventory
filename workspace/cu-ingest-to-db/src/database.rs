@@ -11,7 +11,7 @@ const DATABASE_SCHEMA: &str = include_str!("database/schema.sql");
 /// Bump this whenever the schema *or* the indexed content changes (e.g. which attributes are
 /// recursed into, which systems are indexed, or the Nixpkgs config used for indexing).
 /// Databases with a different version are refused, since their contents can't be trusted.
-pub const DATABASE_VERSION: u32 = 1;
+pub const DATABASE_VERSION: u32 = 2;
 
 /// Errors when opening the database.
 #[derive(Debug, thiserror::Error)]
