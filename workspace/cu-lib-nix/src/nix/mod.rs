@@ -134,24 +134,30 @@ pub fn evaluate<T: DeserializeOwned>(
 
     log_command(&cmd);
 
-    let result = match cmd.stderr(Stdio::inherit()).output() {
+    // Capture stderr instead of streaming it, so callers can decide whether an evaluation error
+    // is worth reporting (e.g. when retrying a failed evaluation with fewer attributes).
+    let result = match cmd.stderr(Stdio::piped()).output() {
         Ok(output) => output,
         Err(err) => {
             return Err(err.to_string());
         }
     };
+    let stderr = String::from_utf8_lossy(&result.stderr);
 
-    // If the command failed.
+    // If the command failed, the error message is on stderr.
     if !result.status.success() {
-        let status = result.status.code().unwrap();
-        return Err(format!("nix-instantiate exited with status ({status})"));
+        let status = result.status.code().unwrap_or(-1);
+        return Err(format!(
+            "nix-instantiate exited with status ({status}):\n{}",
+            stderr.trim_end()
+        ));
     }
 
-    // Otherwise, deserialize into the generic type given.
-    match serde_json::from_str::<T>(&String::from_utf8_lossy(&result.stdout)) {
-        Ok(data) => Ok(data),
-        Err(err) => Err(err.to_string()),
-    }
+    // On success, ignore warnings and traces. If you want to print them,
+    // uncomment:
+    // eprint!("{stderr}");
+
+    serde_json::from_str::<T>(&String::from_utf8_lossy(&result.stdout)).map_err(|s| s.to_string())
 }
 
 pub fn is_derivation(store_path: &StorePath) -> bool {

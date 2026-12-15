@@ -175,6 +175,81 @@ pub fn evaluate_chunk<T: DeserializeOwned>(
     })
 }
 
+/// Returns the innermost error of a Nix error trace, i.e. everything from the
+/// last line starting with `error:` onwards. This is usually the actual cause,
+/// without the `… while evaluating` noise.
+///
+/// TODO: This is of course brittle and relies on the output format of Nix, but
+/// at the moment it seems to be the best we can do to give actionable output
+/// without noise.
+fn last_nix_error(message: &str) -> String {
+    let lines: Vec<&str> = message.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("error:"))
+        .unwrap_or(0);
+    lines[start..].join("\n")
+}
+
+/// Like [`evaluate_chunk`], but recovers from fatal evaluation errors.
+///
+/// Some errors (e.g. infinite recursion or a missing attribute) can't be caught by
+/// `builtins.tryEval` and fail the whole chunk. In that case, the chunk is split in half and each
+/// half is evaluated again. A single attribute that still fails is reported as an error.
+fn evaluate_chunk_recovering<T: DeserializeOwned + Send>(
+    chunk_path: &std::path::Path,
+    expression_arguments: &nix::cli::NixCliExpressionArguments,
+    options: &nix::cli::NixInstantiateOptions,
+) -> evaluation::Results<T> {
+    let path = chunk_path.to_str().unwrap();
+    let err = match evaluate_chunk::<T>(path, expression_arguments, options) {
+        Ok(results) => return results,
+        Err(err) => err,
+    };
+
+    let attributes: AttributePaths =
+        serde_json::from_str(&fs::read_to_string(chunk_path).unwrap()).unwrap();
+
+    // Errors from chunks with multiple attributes are not reported. We print
+    // the error output once we know which attribute caused it. Otherwise, we
+    // print error messages multiple times.
+    if attributes.len() <= 1 {
+        let attribute = attributes
+            .first()
+            .map(|path| path.join("."))
+            .unwrap_or_default();
+        eprintln!(
+            "Skipping attribute that failed to evaluate: {attribute}\n{}",
+            last_nix_error(&err)
+        );
+        return evaluation::Results {
+            evaluation_arguments: None,
+            evaluation_input: None,
+            attributes_with_errors: attributes,
+            data: vec![],
+        };
+    }
+
+    let (first, second) = attributes.split_at(attributes.len() / 2);
+    let [first_path, second_path] = [(first, "a"), (second, "b")].map(|(half, suffix)| {
+        let half_path = PathBuf::from(format!("{path}.{suffix}"));
+        fs::write(&half_path, serde_json::to_string(half).unwrap())
+            .expect("Error while writing attributes to file...");
+        half_path
+    });
+    drop(attributes);
+
+    let (mut first, mut second) = rayon::join(
+        || evaluate_chunk_recovering::<T>(&first_path, expression_arguments, options),
+        || evaluate_chunk_recovering::<T>(&second_path, expression_arguments, options),
+    );
+    first
+        .attributes_with_errors
+        .append(&mut second.attributes_with_errors);
+    first.data.append(&mut second.data);
+    first
+}
+
 /// Evaluates the given expression and arguments in chunks.
 ///
 /// The Nix `expression` must resolve to an attribute set.
@@ -237,30 +312,7 @@ pub fn evaluate_chunked<T: DeserializeOwned + std::marker::Send>(
     let mut result = chunk_paths
         .par_iter()
         .map(|chunk_path| {
-            let chunk_path = chunk_path.to_str().unwrap();
-
-            //
-            // TODO: Implement recovering from *fatal* evaluation errors.
-            // This can be achieved by
-            //   (1) making the `process::exit()` into an error type return
-            //   (2) making the `chunk_paths` handling a queue that can be filled during execution
-            //   (3) if more than one argument in chunk
-            //         split the chunk in two parts, re-queue
-            //       else
-            //         mark as a fatal evaluation failure
-            //
-            // NOTE: A normal Nixpkgs evaluation from a successful channel should never hit a fatal
-            //       evaluation failure, or else something went wrong with CI.
-            //
-            // This will slow down evaluation in the exceptional case where there is a fatal
-            // evaluation failure, but since we are already chunking it will still be quick enough,
-            // as long as we're not hitting the pathological case of every attribute failing.
-            // In that case, this could take longer than evaluating the attribute set in a serial
-            // manner. Though this shouldn't happen.
-            //
-            evaluate_chunk::<T>(chunk_path, &evaluation_arguments, options).unwrap_or_else(|err| {
-                panic!("Unexpected error while handling chunk {chunk_path} ({err})")
-            })
+            evaluate_chunk_recovering::<T>(chunk_path, &evaluation_arguments, options)
         })
         .reduce(
             || evaluation::Results {
@@ -345,6 +397,36 @@ mod tests {
 
         let result = get_attributes(&expression_arguments, &options).unwrap();
         assert_eq!(result, recursive);
+    }
+
+    #[test]
+    fn check_evaluate_chunk_recovering() {
+        let workdir = tempfile::tempdir().unwrap();
+        let path = workdir.path().join("eval-chunk.json");
+        let chunk = vec![vec!["a"], vec!["b"], vec!["c"]];
+        fs::write(&path, serde_json::to_string(&chunk).unwrap()).unwrap();
+
+        // `b` fails with an error that `builtins.tryEval` can't catch.
+        const EXPR: &str = r#"
+              let
+                  mkDrv = name: derivation { inherit name; builder = "bogus"; system = "bogus"; };
+              in
+              { a = mkDrv "1"; b = { }.missing; c = mkDrv "3"; }
+          "#;
+
+        let mut expression_arguments = NixCliExpressionArguments::new();
+        expression_arguments.insert("filter".to_string(), ALWAYS.to_string());
+        expression_arguments.insert("attrs".to_string(), EXPR.to_string());
+
+        let result: evaluation::Results<serde_json::Value> = evaluate_chunk_recovering(
+            &path,
+            &expression_arguments,
+            &NixInstantiateOptions::default(),
+        );
+
+        assert_eq!(result.attributes_with_errors, vec![vec!["b".to_string()]]);
+        let names: Vec<_> = result.data.iter().map(|v| v["name"].clone()).collect();
+        assert_eq!(names, vec!["1", "3"]);
     }
 
     #[test]
